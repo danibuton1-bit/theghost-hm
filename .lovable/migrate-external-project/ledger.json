@@ -1,0 +1,9 @@
+[
+{"capability":"code","source":"github danibuton1-bit/hantu-midnight-mystery","outcome":"migrate","status":"done","next_action":null},
+{"capability":"schema","source":"drizzle/migrations 0000-0013","outcome":"migrate","status":"done","next_action":null},
+{"capability":"records","source":"old database","outcome":"migrate","status":"pending","next_action":"user exports tables or skips"},
+{"capability":"auth","source":"app-owned ID card login (RPC)","outcome":"preserve","status":"done","next_action":null},
+{"capability":"storage","source":"game-media bucket","outcome":"migrate","status":"done (empty)","next_action":"admin re-uploads media"},
+{"capability":"ai_assistant","source":"Groq GROQ_API_KEY","outcome":"preserve","status":"pending","next_action":"add GROQ_API_KEY secret"},
+{"capability":"verification","source":"preview","outcome":"verify","status":"partial","next_action":"sign-up page loads; no test accounts created (first account becomes admin)"}
+]
