@@ -1,4 +1,6 @@
 # Roadmap
+- [x] Home Girl: database accepts map; original kitchen/neon bedroom share one door; safe bedroom spawn; two-player sleep/cuddle camera/blankets and loading/retry. Verified live match implementation with two connected clients and rule tests.
+- [ ] Home Girl real ID-card lobby-to-match verification: blocked until owner creates the first ID card (test registration would take the first-profile admin slot).
 - [x] Fix Home Girl initial camera on open floor; verified real match startup on desktop/mobile and model integrity.
 - [ ] Home Girl: ambil/taruh/makan kue, duduk/berdiri, buka/tutup kulkas; verify actual model and two-player synchronization
 - [x] Current request: Raja Iblis poster, instant lobby character synchronization, and skeletal emotes; verified with two players

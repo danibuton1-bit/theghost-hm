@@ -1,6 +1,8 @@
 // First-person 3D renderer for the shared 2D game world. World px -> meters via U.
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { preloadHomeGirl } from "./homegirl-assets";
+import { NEON_MODEL, BED, sleepSlot, type BedroomState } from "./bedroom";
+import { buildBedBlanket, cutSharedDoor } from "./bedroom3d";
 import { BATTERIES, HG_MODEL, DOORS, DOOR_W, EXIT, FLOOR2_H, FLOOR2_Y, KEYS, LIFTS, ROOMS, WALLS, WORLD, doorOpen, type MapId, type Rect } from "./game";
 import { audio } from "./audio";
 import { CHARACTERS, isChar, type CharId } from "./art";
@@ -133,12 +135,15 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
   const STACK = MAP === "hotel";
   const HG = MAP === "homegirl";
   let kitchen: ReturnType<typeof buildKitchenInteractions> | null = null;
+  let blanket: ReturnType<typeof buildBedBlanket> | null = null;
+  let roomReady = !HG, roomFailed = false;
   let disposed = false;
   const V = mkV(STACK);
   const L1 = LIFTS[0]!; const shaft = { x: L1.x * U, z: L1.y * U, w: 2.0, h: 1.9 };
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !MOBILE && !LOW_END, powerPreference: LOW_END ? "low-power" : "high-performance" });
   renderer.setPixelRatio(pixelRatioFor(getGfx(), window.devicePixelRatio || 1, !!MOBILE, LOW_END));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.localClippingEnabled = true;
   renderer.toneMapping = LOW_END ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
   const scene = new THREE.Scene();
   // ghost sees in the dark: bright violet "night vision", thin fog
@@ -154,14 +159,20 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
     // bright, neutral light so the kitchen shows its own colours and textures
     scene.add(new THREE.HemisphereLight(0xffffff, 0xf2d6de, 1.6), new THREE.AmbientLight(0xffffff, 0.7));
     const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(18, 14, 6); scene.add(sun);
-    new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/pink-kitchen.glb`).then((g) => {
+    preloadHomeGirl().then(({ kitchen: g, bedroom: neon }) => {
       if (disposed) return;
-      const room = g.scene; room.scale.setScalar(HG_MODEL.s);
+      const room = g.scene.clone(true); room.scale.setScalar(HG_MODEL.s);
       room.position.set(WORLD.w / 2 * U - HG_MODEL.cx * HG_MODEL.s, 0, WORLD.h / 2 * U - HG_MODEL.cz * HG_MODEL.s);
+      cutSharedDoor(room);
       scene.add(room);
       kitchen = buildKitchenInteractions(room, scene, camera);
-      canvas.dataset["sceneReady"] = "1";
-    }).catch((e: unknown) => console.error("Home Girl model failed to load", e));
+      const bedroom = neon.scene.clone(true); bedroom.scale.setScalar(NEON_MODEL.scale);
+      bedroom.position.set(NEON_MODEL.x, NEON_MODEL.y, NEON_MODEL.z); cutSharedDoor(bedroom); scene.add(bedroom);
+      const bed = bedroom.getObjectByName("Neon_Bedroom_Bed_0") ?? bedroom.getObjectByName("Neon Bedroom_Bed_0");
+      if (!bed) throw new Error("Kasur kamar neon tidak ditemukan");
+      blanket = buildBedBlanket(scene, bed);
+      roomReady = true;
+    }).catch((e: unknown) => { roomFailed = true; console.error("Home Girl model failed to load", e); });
   } else scene.add(new THREE.HemisphereLight(opts.amGhost ? 0xc9a0ff : 0x2a2440, opts.amGhost ? 0x402050 : 0x080404, opts.amGhost ? 2.6 : LOW_END ? 0.32 : 0.22));
   if (opts.amGhost && !HG) scene.add(new THREE.AmbientLight(0x9070c0, 0.8));
   // drone night vision (toggled from the drone HUD)
@@ -289,6 +300,8 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
   const bats = BATTERIES.map((b) => { const s = sprite("bat", 0.2, 0.32); const v = V(b.x, b.y); s.position.set(v.x, v.b + 0.17, v.z); s.userData["b"] = v.b; return { sprite: s } as Ent; });
   const npcKuyangs: Record<string, Kuyang> = {};
   const players: Record<string, { sprite: THREE.Sprite | null; av: Avatar | null; ku: Kuyang | null; tag: THREE.Sprite | null; light: THREE.SpotLight; target: THREE.Object3D; shout: THREE.Sprite }> = {};
+  const sleeperMaterials = new Map<THREE.Mesh, THREE.Material[]>();
+  const blanketClip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 3.1);
 
   // flashlight (attached to camera)
   const flash = new THREE.SpotLight(0xfff1d0, 30, 22, 0.42, 0.45, 1.6);
@@ -352,7 +365,8 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
   let scareAt = -1;
   const raycaster = new THREE.Raycaster(); raycaster.far = 3.2;
   return {
-    kitchenReady() { return !!kitchen; },
+    kitchenReady() { return roomReady && !!kitchen; },
+    roomStatus() { return roomFailed ? "error" : roomReady ? "ready" : "loading"; },
     resize() {
       const w = canvas.clientWidth, h = canvas.clientHeight;
       renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); vmX = w < h ? -0.13 : 0; vm.scale.setScalar(w < h ? 0.8 : 1);
@@ -378,6 +392,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
       /** Hotel lift: cabin height (m), landing door openness per floor (0..1), travel direction, and whether the camera rides it. */
       lift?: { y: number; doors: number[]; dir: number; riding: boolean } | null;
       kitchen?: { state: KitchenState; me: string };
+      bedroom?: { state: BedroomState; me: string };
     }) {
       doors.forEach((dr, i) => {
         const near = !!doorOpen[i];
@@ -419,7 +434,13 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
       } else { for (const m of Object.values(scareModels)) m.root.visible = false; scareLight.intensity = 0; }
       const jolt = sa >= 0 && sa < 1.4 ? (1 - sa / 1.4) * 0.09 : 0;
       camera.rotation.set(st.pitch + shake + (Math.random() - 0.5) * jolt, st.yaw + (Math.random() - 0.5) * jolt, (Math.random() - 0.5) * jolt * 0.8);
+      const sleeping = !!st.bedroom && sleepSlot(st.bedroom.state, st.bedroom.me) >= 0;
+      if (sleeping) {
+        camera.position.set(BED.x * U, 2.15, 300 * U);
+        camera.lookAt(BED.x * U, BED.height + .35, 162 * U);
+      }
       vm.visible = st.firstPerson && (!HG || (!!st.kitchen && !!heldFood(st.kitchen.state, st.kitchen.me)));
+      if (sleeping) vm.visible = false;
       vm.position.set(vmX + Math.cos(bobT * 0.5) * 0.02, bob * 0.6, 0);
       // flashlight power
       if (opts.drone || HG) flash.intensity = 0;
@@ -445,13 +466,32 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
         k.root.rotation.y = Math.atan2(cv.x - k.root.position.x, cv.z - k.root.position.z);
         k.update({ t: st.t + i * 1.7, dt: st.dt, moving: true }); k.root.position.y += nv3.b;
       });
+      const pulling = blanket && st.bedroom ? blanket.update(st.bedroom.state, st.dt, st.t) : 0;
       for (const o of st.others) {
         const p = players[o.id]; if (!p) continue;
         const ov = V(o.x, o.y); const ob = o.liftY ?? ov.b, ox = ov.x, oz = ov.z;
         p.light.visible = o.visible && !o.ghost && !HG;
         if (p.av) {
-          p.av.root.visible = o.visible; p.av.root.position.set(ox, o.seatHeight !== undefined ? o.seatHeight - .5 : ob, oz); p.av.root.rotation.y = o.yaw;
+          p.av.root.visible = o.visible; p.av.root.position.set(ox, o.seatHeight !== undefined ? o.seatHeight - .5 : ob, oz); p.av.root.rotation.set(0, o.yaw, 0);
           if (o.visible) p.av.update({ dt: st.dt, t: st.t, moving: o.moving, pitch: o.pitch, emote: o.emote, seated: o.seatHeight !== undefined, carrying: !!o.carrying, noTorch: HG });
+          const slot = st.bedroom ? sleepSlot(st.bedroom.state, o.id) : -1;
+          p.av.root.traverse((mesh) => {
+            if (!(mesh instanceof THREE.Mesh)) return;
+            let materials = sleeperMaterials.get(mesh);
+            if (!materials && slot >= 0) {
+              materials = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((m) => m.clone());
+              mesh.material = Array.isArray(mesh.material) ? materials : materials[0] ?? mesh.material;
+              sleeperMaterials.set(mesh, materials);
+            }
+            if (materials) for (const m of materials) m.clippingPlanes = slot >= 0 && st.bedroom?.state.blanket === "partial" ? [blanketClip] : null;
+          });
+          if (slot >= 0 && st.bedroom) {
+            const pair = st.bedroom.state.sleepers.length === 2;
+            p.av.root.visible = st.bedroom.state.blanket !== "full";
+            p.av.root.position.set((BED.x + (pair ? (slot === 0 ? -14 : 14) : 0)) * U, BED.height + .21, 205 * U);
+            p.av.root.rotation.set(-Math.PI / 2, pair ? (slot === 0 ? -Math.PI / 2 : Math.PI / 2) : Math.PI, 0);
+            p.av.update({ dt: st.dt, t: st.t, moving: false, pitch: 0, emote: pulling > 0 ? "sleep-pull" : pair ? "sleep-hug" : "sleep", noTorch: true });
+          }
         }
         if (p.ku) {
           p.ku.root.visible = o.visible; p.ku.root.position.x = ox; p.ku.root.position.z = oz; p.ku.root.rotation.y = o.yaw + Math.PI;
@@ -463,7 +503,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
           p.sprite.position.set(ox, ob + h, oz);
           if (o.ghost) (p.sprite.material as THREE.SpriteMaterial).opacity = 0.75 + Math.sin(st.t * 4) * 0.15;
         }
-        if (p.tag) { p.tag.visible = o.visible; p.tag.position.set(ox, ob + 1.78, oz); }
+        if (p.tag) { p.tag.visible = o.visible && (!st.bedroom || sleepSlot(st.bedroom.state, o.id) < 0); p.tag.position.set(ox, ob + 1.78, oz); }
         p.light.position.set(ox, ob + 1.2, oz);
         p.target.position.set(ox - Math.sin(o.yaw) * 5, ob + 0.6, oz - Math.cos(o.yaw) * 5);
         p.shout.visible = o.visible && o.shouting; p.shout.position.set(ox, ob + 2.1 + Math.sin(st.t * 12) * 0.05, oz);
@@ -471,6 +511,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
       theme.update(st.t, st.dt, st.cam);
       if (kitchen && st.kitchen) kitchen.update(st.kitchen.state, st.kitchen.me, st.dt, st.others);
       renderer.render(scene, camera);
+      if (HG && roomReady) canvas.dataset["sceneReady"] = "1";
     },
     setNightVision(on: boolean) {
       nvOn = on; nv.intensity = on ? 3.2 : 0;
@@ -487,7 +528,7 @@ export function createScene(canvas: HTMLCanvasElement, opts: { me: CharId | "gho
       const hit = raycaster.intersectObjects([...pickables, ...(kitchen?.pickables ?? [])].filter((o) => o.visible), false)[0];
       return (hit?.object.userData["pick"] as string | undefined) ?? null;
     },
-    dispose() { disposed = true; kitchen?.dispose(); renderer.dispose(); delete canvas.dataset["sceneReady"]; },
+    dispose() { disposed = true; kitchen?.dispose(); blanket?.dispose(); sleeperMaterials.forEach((ms) => ms.forEach((m) => m.dispose())); renderer.dispose(); delete canvas.dataset["sceneReady"]; },
   };
 }
 export { WORLD };

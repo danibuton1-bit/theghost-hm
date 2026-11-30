@@ -172,7 +172,15 @@ export function buildAvatar(id: CharId, mat: (p: THREE.MeshStandardMaterialParam
     if (seated) { body.position.y = 0; legL.rotation.set(Math.PI / 2, 0, 0); legR.rotation.set(Math.PI / 2, 0, 0); }
     if (carrying) armR.rotation.set(1.15, 0, .08);
     // eyes
-    if (e === "shy" || e === "kiss") setFace("shy");
+    if (e === "sleep" || e === "sleep-hug" || e === "sleep-pull") {
+      body.position.set(0, 0, 0); body.rotation.set(0, 0, 0); head.rotation.set(0, 0, 0);
+      legL.rotation.set(.05, 0, .03); legR.rotation.set(.05, 0, -.03);
+      armL.rotation.set(e === "sleep-hug" ? 1.4 : .65, .15, .55);
+      armR.rotation.set(e === "sleep-hug" ? 1.4 : .65, -.15, -.55);
+      if (e === "sleep-pull") { armL.rotation.x = armR.rotation.x = 1.1 + Math.sin(t * 5) * .3; }
+      setFace("shut");
+    }
+    else if (e === "shy" || e === "kiss") setFace("shy");
     else if (e === "laugh" || e === "hug") setFace("shut");
     else { blinkAt -= dt; if (blinkAt < 0) { setFace("shut"); if (blinkAt < -0.13) { blinkAt = 2.5 + Math.random() * 3; setFace("open"); } } else setFace("open"); }
   };

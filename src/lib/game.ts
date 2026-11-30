@@ -1,4 +1,5 @@
 // Shared deterministic game world: every client computes the same map, items and NPC paths.
+import { BED, NEON_ROOM, SHARED_DOOR } from "./bedroom";
 export const WORLD = { w: 1500, h: 1000 };
 export const GAME_SECONDS = 300;
 export const TOTAL_KEYS = 5;
@@ -72,8 +73,8 @@ export const HG_MODEL = { s: 0.5, cx: 2.36, cz: 0.205 };
 /** Kitchen floor inside its own walls, in world px. */
 export const HG_ROOM: Rect = { x: 560, y: 364, w: 380, h: 272 };
 /** Authored open-floor viewpoints, away from the plate rack and dining furniture. */
-export const HG_SPAWNS = [{ x: 820, y: 460 }, { x: 860, y: 430 }, { x: 850, y: 540 }] as const;
-const HG_LOOK_AT = { x: 731, y: 550 };
+export const HG_SPAWNS = [{ x: 840, y: 305 }, { x: 890, y: 305 }, { x: 840, y: 335 }, { x: 890, y: 335 }] as const;
+const HG_LOOK_AT = BED;
 export function playerSpawn(id: MapId, ghost: boolean, slot: number) {
   const points = id === "homegirl" ? HG_SPAWNS : HUNTER_SPAWNS;
   const p = id !== "homegirl" && ghost ? GHOST_SPAWN : points[Math.max(0, slot) % points.length];
@@ -82,14 +83,21 @@ export function playerSpawn(id: MapId, ghost: boolean, slot: number) {
 }
 /** Invisible blockers matching the model's furniture (counters, fridge, cabinets, table, bin). */
 const HG_FURN: Rect[] = [
-  { x: 564, y: 364, w: 67, h: 54 }, { x: 631, y: 364, w: 59, h: 54 }, { x: 690, y: 364, w: 56, h: 55 }, { x: 746, y: 364, w: 75, h: 54 }, { x: 843, y: 364, w: 45, h: 12 },
+  { x: 564, y: 364, w: 67, h: 54 }, { x: 631, y: 364, w: 59, h: 54 }, { x: 690, y: 364, w: 56, h: 55 }, { x: 746, y: 364, w: 75, h: 54 },
   { x: 561, y: 416, w: 54, h: 59 }, { x: 560, y: 473, w: 53, h: 48 }, { x: 566, y: 522, w: 52, h: 55 }, { x: 561, y: 577, w: 54, h: 59 },
   { x: 820, y: 582, w: 59, h: 54 }, { x: 878, y: 582, w: 62, h: 54 }, { x: 893, y: 467, w: 47, h: 118 }, { x: 903, y: 444, w: 22, h: 22 }, { x: 934, y: 374, w: 6, h: 69 },
   { x: 649, y: 491, w: 161, h: 122 }, // dining table with its chairs
 ];
 const HG_WALLS: Rect[] = [
-  { x: HG_ROOM.x - 20, y: HG_ROOM.y - 20, w: HG_ROOM.w + 40, h: 20 }, { x: HG_ROOM.x - 20, y: HG_ROOM.y + HG_ROOM.h, w: HG_ROOM.w + 40, h: 20 },
+  { x: HG_ROOM.x - 20, y: HG_ROOM.y - 20, w: SHARED_DOOR.x - DOOR / 2 - (HG_ROOM.x - 20), h: 20 },
+  { x: SHARED_DOOR.x + DOOR / 2, y: HG_ROOM.y - 20, w: HG_ROOM.x + HG_ROOM.w + 20 - (SHARED_DOOR.x + DOOR / 2), h: 20 },
+  { x: HG_ROOM.x - 20, y: HG_ROOM.y + HG_ROOM.h, w: HG_ROOM.w + 40, h: 20 },
   { x: HG_ROOM.x - 20, y: HG_ROOM.y, w: 20, h: HG_ROOM.h }, { x: HG_ROOM.x + HG_ROOM.w, y: HG_ROOM.y, w: 20, h: HG_ROOM.h },
+  { x: NEON_ROOM.x - 20, y: NEON_ROOM.y - 20, w: NEON_ROOM.w + 40, h: 20 },
+  { x: NEON_ROOM.x - 20, y: NEON_ROOM.y, w: 20, h: NEON_ROOM.h },
+  { x: NEON_ROOM.x + NEON_ROOM.w, y: NEON_ROOM.y, w: 20, h: NEON_ROOM.h },
+  { x: 794, y: 65, w: 142, h: 200 },
+  { x: 775, y: 145, w: 14, h: 140 }, { x: 950, y: 317, w: 5, h: 47 },
 ];
 /** Home Girl is lit like the file: no flashlight and no batteries. */
 export const hasFlashlight = (id: MapId) => id !== "homegirl";
@@ -114,7 +122,8 @@ export function applyMap(id: MapId) {
   if (id === "homegirl") {
     const cw = HG_ROOM.w / 3, ch = HG_ROOM.h / 2;
     ROOMS = m.names.map((name, i) => ({ name, x: HG_ROOM.x + (i % 3) * cw, y: HG_ROOM.y + Math.floor(i / 3) * ch, w: cw, h: ch, floor: "#f4c6d6" }));
-    DOORS = []; WALLS = [...HG_WALLS, ...HG_FURN]; doorOpen = [];
+    ROOMS.push({ ...NEON_ROOM, name: "Kamar Neon", floor: "#f4c6d6" });
+    DOORS = [SHARED_DOOR]; WALLS = [...HG_WALLS, ...HG_FURN]; doorOpen = [false];
     placePoints(true); return;
   }
   ROOMS = BASE_ROOMS.map((r, i) => ({ ...r, name: m.names[i]! }));

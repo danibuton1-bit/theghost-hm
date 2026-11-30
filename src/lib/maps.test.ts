@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { applyMap, circleHitsRect, DOORS, HG_SPAWNS, HUNTER_SPAWNS, liftArrive, liftAt, liftExit, MAPS, move, nearestDoor, playerSpawn, PLAYER_R, ROOMS, setDoorOpen, WALLS } from "./game";
+import { BED, NEON_ROOM, SHARED_DOOR } from "./bedroom";
 
 afterEach(() => applyMap("rumah"));
 describe("maps", () => {
@@ -45,16 +46,17 @@ describe("hotel lift with several players", () => {
 });
 
 describe("Home Girl kitchen", () => {
-  it("starts every player on clear floor looking at the dining table, not the wall", () => {
+  it("starts every player on the bedroom's central clear floor looking at the bed", () => {
     applyMap("homegirl");
-    expect(HUNTER_SPAWNS).toEqual(HG_SPAWNS);
-    expect(playerSpawn("homegirl", false, 0)).toMatchObject({ x: 820, y: 460, pitch: -0.15 });
-    for (let slot = 0; slot < 3; slot++) {
+    expect(HUNTER_SPAWNS).toEqual(HG_SPAWNS.slice(0, HUNTER_SPAWNS.length));
+    expect(playerSpawn("homegirl", false, 0)).toMatchObject({ x: 840, y: 305, pitch: -0.15 });
+    for (let slot = 0; slot < 4; slot++) {
       const s = playerSpawn("homegirl", false, slot);
       expect(WALLS.some((w) => circleHitsRect(s.x, s.y, PLAYER_R + 4, w))).toBe(false);
-      const distance = Math.hypot(s.x - 731, s.y - 550);
-      expect(s.x - Math.sin(s.yaw) * distance).toBeCloseTo(731);
-      expect(s.y - Math.cos(s.yaw) * distance).toBeCloseTo(550);
+      expect(s.x > NEON_ROOM.x && s.x < NEON_ROOM.x + NEON_ROOM.w && s.y > NEON_ROOM.y && s.y < NEON_ROOM.y + NEON_ROOM.h).toBe(true);
+      const distance = Math.hypot(s.x - BED.x, s.y - BED.y);
+      expect(s.x - Math.sin(s.yaw) * distance).toBeCloseTo(BED.x);
+      expect(s.y - Math.cos(s.yaw) * distance).toBeCloseTo(BED.y);
     }
     expect(playerSpawn("homegirl", true, -1)).toEqual(playerSpawn("homegirl", false, 0));
   });
@@ -63,16 +65,24 @@ describe("Home Girl kitchen", () => {
     expect(playerSpawn("rumah", false, 0)).toEqual({ x: 250, y: 260, yaw: Math.PI, pitch: 0 });
     expect(playerSpawn("rumah", true, 0)).toEqual({ x: 1250, y: 780, yaw: 0, pitch: 0 });
   });
-  it("keeps every key, the exit and spawns inside the kitchen on free floor", async () => {
+  it("keeps keys and exit in the kitchen and spawns in the bedroom on free floor", async () => {
     const g = await import("./game");
     applyMap("homegirl");
     const r = g.HG_ROOM;
-    for (const p of [...g.KEYS, g.EXIT, g.GHOST_SPAWN, ...g.HUNTER_SPAWNS]) {
+    for (const p of [...g.KEYS, g.EXIT]) {
       expect(p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h).toBe(true);
       expect(move(p.x, p.y, 0, 0)).toEqual({ x: p.x, y: p.y });
     }
-    expect(DOORS).toHaveLength(0);
+    expect(DOORS).toHaveLength(1);
     expect(g.hasFlashlight("homegirl")).toBe(false);
+  });
+  it("uses only one shared door that blocks when closed and connects both original rooms when open", () => {
+    applyMap("homegirl");
+    expect(DOORS).toEqual([SHARED_DOOR]);
+    expect(move(865, 330, 0, 75).y).toBeLessThan(364);
+    setDoorOpen(0, true);
+    expect(move(865, 330, 0, 75).y).toBeCloseTo(405);
+    expect(move(865, 405, 0, -75).y).toBeCloseTo(330);
   });
   it("restores the original key spots when switching back", async () => {
     const g = await import("./game");

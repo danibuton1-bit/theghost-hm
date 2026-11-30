@@ -21,6 +21,8 @@ import { awardMatch } from "@/lib/stats";
 import { Button } from "./ui/button";
 import { SurvivalRadio } from "./SurvivalRadio";
 import { applyKitchenAction, heldFood, isKitchenState, kitchenOptions, KITCHEN_TABLE, newKitchen, seatedAt, type KitchenAction, type KitchenOption, type KitchenState } from "@/lib/kitchen";
+import { applyBedAction, bedOptions, BED, isBedroomState, newBedroom, sleepSlot, sleepSpot, type BedAction, type BedOption, type BedroomState } from "@/lib/bedroom";
+import { RoomLoading } from "./RoomLoading";
 
 export type GamePlayer = { id: string; nama: string; username: string; karakter: CharId; role: "ghost" | "hunter" | null; status: string; pref?: string };
 type Live = { yaw: number; x: number; y: number; tx: number; ty: number; status: string; shoutUntil: number; moving: boolean; battery: number; pitch: number; emote: string | null; emoteUntil: number };
@@ -47,6 +49,10 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
   const doorRef = useRef<(i?: number) => void>(() => {});
   const kitchenRef = useRef<(action: KitchenAction) => void>(() => {});
   const [kitchenActions, setKitchenActions] = useState<KitchenOption[]>([]);
+  const bedRef = useRef<(action: BedAction) => void>(() => {});
+  const [bedActions, setBedActions] = useState<BedOption[]>([]);
+  const [roomStatus, setRoomStatus] = useState<"loading" | "ready" | "error">(map === "homegirl" ? "loading" : "ready");
+  const [roomRetry, setRoomRetry] = useState(0);
   const [nearDoor, setNearDoor] = useState<{ i: number; open: boolean } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const joy = useRef({ x: 0, y: 0 });
@@ -92,7 +98,8 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
     const imgUrls: Record<string, string> = { ghost: url(ghostSvg()), kunti: url(kuntilanakSvg()), hoodie: url(hoodieSvg()), pocong: url(pocongSvg()), key: url(keySvg()), bat: url(batterySvg()), ex: url(exclaimSvg()) };
     (Object.keys(CHARACTERS) as CharId[]).forEach((c) => { imgUrls[c] = url(characterSvg(c)); });
     const sc = createScene(canvasRef.current!, { me: amGhost ? "ghost" : meP.karakter, amGhost, imgs: imgUrls, map });
-    all.forEach((p) => { if (p.id !== me) sc.ensurePlayer(p.id, p.role === "ghost" ? "ghost" : p.karakter, p.role !== "ghost", vipName(p.id, p.nama)); });
+    if (HG) { sc.ensurePlayer(me, meP.karakter, true, meP.nama); setRoomStatus("loading"); }
+    all.forEach((p) => { if (p.id !== me) sc.ensurePlayer(p.id, HG ? p.karakter : p.role === "ghost" ? "ghost" : p.karakter, HG || p.role !== "ghost", vipName(p.id, p.nama)); });
     sc.resize(); const onResize = () => sc.resize(); window.addEventListener("resize", onResize);
     let pitch = meL.pitch;
     const cv = canvasRef.current!;
@@ -126,8 +133,39 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
 
     const ch = supabase.channel(`game-${code}`, { config: { broadcast: { self: false } } });
     let kitchenState = newKitchen();
+    let bedroomState = newBedroom();
     const hostId = roomHostId ?? players.find((p) => p.id === me && isHost)?.id ?? players[0]?.id;
     const round = String(startedAt);
+    const syncBed = (before: BedroomState) => {
+      for (const [id, actor] of Object.entries(live)) {
+        const spot = sleepSpot(bedroomState, id);
+        if (spot) { actor.x = actor.tx = spot.x; actor.y = actor.ty = spot.y; actor.moving = false; }
+        else if (sleepSlot(before, id) >= 0) { actor.x = actor.tx = BED.exit.x; actor.y = actor.ty = BED.exit.y; }
+      }
+    };
+    const publishBed = () => void ch.send({ type: "broadcast", event: "bed-state", payload: { round, host: me, state: bedroomState } });
+    const actBed = (id: string, action: BedAction) => {
+      const actor = live[id];
+      if (!HG || !isHost || !actor || ended || !sc.kitchenReady() || Date.now() < startedAt || seatedAt(kitchenState, id) || heldFood(kitchenState, id)) return;
+      const before = structuredClone(bedroomState);
+      if (!applyBedAction(bedroomState, id, actor, action)) { if (id === me) notify("Kasur penuh atau belum bisa digunakan."); return; }
+      syncBed(before); publishBed();
+    };
+    bedRef.current = (action) => {
+      if (!sc.kitchenReady() || ended || Date.now() < startedAt) return;
+      if (isHost) actBed(me, action);
+      else void ch.send({ type: "broadcast", event: "bed-action", payload: { round, id: me, action } });
+    };
+    ch.on("broadcast", { event: "bed-action" }, ({ payload }) => {
+      const p = payload as { round?: string; id?: string; action?: BedAction };
+      if (p.round === round && p.id && p.action) actBed(p.id, p.action);
+    });
+    ch.on("broadcast", { event: "bed-state" }, ({ payload }) => {
+      const p = payload as { round?: string; host?: string; state?: unknown };
+      if (!HG || isHost || p.round !== round || p.host !== hostId || !isBedroomState(p.state) || p.state.revision < bedroomState.revision || p.state.sleepers.some((id) => !live[id])) return;
+      const before = bedroomState; bedroomState = structuredClone(p.state); syncBed(before);
+    });
+    ch.on("broadcast", { event: "bed-sync" }, ({ payload }) => { if (HG && isHost && (payload as { round?: string }).round === round) publishBed(); });
     const syncSeating = (before: KitchenState) => {
       for (const [id, l] of Object.entries(live)) {
         const seat = seatedAt(kitchenState, id), previous = seatedAt(before, id);
@@ -138,6 +176,7 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
     const publishKitchen = () => void ch.send({ type: "broadcast", event: "kitchen-state", payload: { round, host: me, state: kitchenState } });
     const actKitchen = (id: string, action: KitchenAction) => {
       const actor = live[id]; if (!HG || !isHost || !actor || ended || Date.now() < startedAt) return;
+      if (sleepSlot(bedroomState, id) >= 0) return;
       const before = structuredClone(kitchenState);
       if (!applyKitchenAction(kitchenState, id, actor, action)) return;
       syncSeating(before); publishKitchen();
@@ -180,7 +219,8 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
       const p = payload as { id: string; a?: number; p?: number; x: number; y: number; m: boolean; st: string; k: number; b: number };
       const l = live[p.id]; if (!l) return;
       const seat = HG ? seatedAt(kitchenState, p.id) : null;
-      l.tx = seat?.x ?? p.x; l.ty = seat?.y ?? p.y; l.moving = seat ? false : p.m; if (p.a !== undefined) l.yaw = p.a; if (p.p !== undefined) l.pitch = p.p;
+      const bed = HG ? sleepSpot(bedroomState, p.id) : null;
+      l.tx = bed?.x ?? seat?.x ?? p.x; l.ty = bed?.y ?? seat?.y ?? p.y; l.moving = seat || bed ? false : p.m; if (p.a !== undefined) l.yaw = p.a; if (p.p !== undefined) l.pitch = p.p;
       if (p.st !== "alive") setStatus(p.id, p.st);
       gainKeys(p.k, false); batMask |= p.b;
     });
@@ -206,7 +246,8 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
     };
     ch.on("broadcast", { event: "emote" }, ({ payload }) => { const p = payload as { id: string; e: string; t?: string }; showEmote(p.id, p.e, p.t); });
     ch.subscribe((status) => { if (status === "SUBSCRIBED" && HG) { if (isHost) publishKitchen(); else void ch.send({ type: "broadcast", event: "kitchen-sync", payload: { round } }); } });
-    const kitchenSync = HG && isHost ? window.setInterval(() => { if (!document.hidden) publishKitchen(); }, 2500) : 0;
+    ch.on("broadcast", { event: "bed-ready" }, ({ payload }) => { if (HG && isHost && (payload as { round?: string }).round === round) publishBed(); });
+    const kitchenSync = HG ? window.setInterval(() => { if (!document.hidden) { if (isHost) { publishKitchen(); publishBed(); } else if (bedroomState.revision === 0) void ch.send({ type: "broadcast", event: "bed-sync", payload: { round } }); } }, 2500) : 0;
     const send = (event: string, payload: object) => void ch.send({ type: "broadcast", event, payload });
 
     let emoteCd = 0, walkTo: { x: number; y: number; until: number } | null = null;
@@ -331,14 +372,14 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
     };
     let jumpH = 0, jumpV = 0;
     jumpRef.current = () => {
-      if (meL.status !== "alive" || jumpH > 0 || jumpV !== 0 || (HG && seatedAt(kitchenState, me))) return;
+      if (meL.status !== "alive" || jumpH > 0 || jumpV !== 0 || (HG && (!sc.kitchenReady() || seatedAt(kitchenState, me) || sleepSlot(bedroomState, me) >= 0))) return;
       jumpV = JUMP_V;
     };
     shoutRef.current = () => {
       if (meL.status !== "alive" || performance.now() < meL.shoutUntil) return;
       meL.shoutUntil = performance.now() + 2500; audio.shout(); send("shout", { id: me });
     };
-    const kd = (e: KeyboardEvent) => { if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return; keysDown.current[e.key.toLowerCase()] = true; if (e.key === " " && !e.repeat) { if (HG) jumpRef.current(); else shoutRef.current(); } if (e.key.toLowerCase() === "e" && !e.repeat) { if (HG) { const action = kitchenOptions(kitchenState, me, meL)[0]; if (action) kitchenRef.current(action); } else if (liftAt(meL.x, meL.y)) liftRef.current(); else doorRef.current(); } if (e.key.startsWith("Arrow")) e.preventDefault(); };
+    const kd = (e: KeyboardEvent) => { if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return; keysDown.current[e.key.toLowerCase()] = true; if (e.key === " " && !e.repeat) { if (HG) jumpRef.current(); else shoutRef.current(); } if (e.key.toLowerCase() === "e" && !e.repeat) { if (HG) { const bed = bedOptions(bedroomState, me, meL)[0]; const action = kitchenOptions(kitchenState, me, meL)[0]; if (bed) bedRef.current(bed.action); else if (action) kitchenRef.current(action); else doorRef.current(); } else if (liftAt(meL.x, meL.y)) liftRef.current(); else doorRef.current(); } if (e.key.startsWith("Arrow")) e.preventDefault(); };
     const ku = (e: KeyboardEvent) => { keysDown.current[e.key.toLowerCase()] = false; };
     window.addEventListener("keydown", kd); window.addEventListener("keyup", ku);
 
@@ -347,7 +388,7 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
     const toggleDoor = (i: number, open: boolean) => { setDoorOpen(i, open); send("door", { i, o: open }); };
     let doorLock = 0;
     doorRef.current = (i?: number) => {
-      if (meL.status !== "alive") return;
+      if (meL.status !== "alive" || (HG && (!sc.kitchenReady() || sleepSlot(bedroomState, me) >= 0))) return;
       const nowD = performance.now(); if (nowD < doorLock) return; doorLock = nowD + 350;
       const idx = i ?? nearestDoor(meL.x, meL.y, 140); const d = DOORS[idx];
       if (!d || Math.hypot(d.x - meL.x, d.y - meL.y) > 160) { if (i === undefined) notify("Dekati pintu dulu."); return; }
@@ -416,8 +457,9 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
       let iy = (k["s"] || k["arrowdown"] ? 1 : 0) - (k["w"] || k["arrowup"] ? 1 : 0) + joy.current.y;
       const mag = Math.hypot(ix, iy); if (mag > 1) { ix /= mag; iy /= mag; }
       const seat = HG ? seatedAt(kitchenState, me) : null;
+      const sleeping = HG && sleepSlot(bedroomState, me) >= 0;
       if (jumpV !== 0 || jumpH > 0) { jumpV -= JUMP_G * dt; jumpH += jumpV * dt; if (jumpH <= 0) { jumpH = 0; jumpV = 0; } }
-      const canMove = !countdown && !ended && meL.status === "alive" && now > stunUntil && !liftS.riding && !seat;
+      const canMove = !countdown && !ended && meL.status === "alive" && now > stunUntil && !liftS.riding && !seat && !sleeping && (!HG || sc.kitchenReady());
       if (walkTo && canMove && now < walkTo.until && Math.hypot(walkTo.x - meL.x, walkTo.y - meL.y) > 38) {
         const a = Math.atan2(walkTo.x - meL.x, walkTo.y - meL.y); meL.yaw = a + Math.PI;
         ix = 0; iy = -1;
@@ -488,11 +530,17 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
       let cam = meL;
       if (meL.status !== "alive") { const alive = Object.entries(live).find(([id, l]) => l.status === "alive" && all.find((p) => p.id === id)?.role === "hunter"); if (alive) cam = alive[1]; }
       const fp = cam === meL;
-      sc.frame({ dt, t, cam, yaw: fp ? meL.yaw : cam.yaw, pitch: fp ? pitch : 0, moving: meL.moving, battery: meL.battery, near: HG ? 0 : near, keyMask, batMask, npcs, firstPerson: fp && meL.status === "alive", ...(seat && fp ? { camH: seat.height + 1.05 } : jumpH > 0 && fp ? { camH: EYE + jumpH } : {}), ...(HG ? { kitchen: { state: kitchenState, me } } : {}), lift: MAP_ID === "hotel" ? { y: liftS.y, doors: liftS.doors, dir: liftS.to === 2 ? 1 : -1, riding: liftS.riding && fp } : null, drone: now - droneAt < 2000 ? droneSt : null,
-        others: all.filter((p) => p.id !== me).map((p) => { const l = live[p.id]!; const seated = HG ? seatedAt(kitchenState, p.id) : null; return { id: p.id, x: l.x, y: l.y, yaw: l.yaw, carrying: HG && !!heldFood(kitchenState, p.id), ...(seated ? { seatHeight: seated.height } : {}), ghost: p.role === "ghost", shouting: now < l.shoutUntil, visible: l.status === "alive" && l !== cam, moving: l.moving, pitch: l.pitch, emote: now < l.emoteUntil && !(PAIR_EMOTES.includes(l.emote ?? "") && l.moving) ? l.emote : null, ...(liftS.moving && liftAt(l.x, l.y) ? { liftY: liftS.y } : {}) }; }) });
+      sc.frame({ dt, t, cam, yaw: fp ? meL.yaw : cam.yaw, pitch: fp ? pitch : 0, moving: meL.moving, battery: meL.battery, near: HG ? 0 : near, keyMask, batMask, npcs, firstPerson: fp && meL.status === "alive" && !sleeping, ...(seat && fp ? { camH: seat.height + 1.05 } : jumpH > 0 && fp ? { camH: EYE + jumpH } : {}), ...(HG ? { kitchen: { state: kitchenState, me }, bedroom: { state: bedroomState, me } } : {}), lift: MAP_ID === "hotel" ? { y: liftS.y, doors: liftS.doors, dir: liftS.to === 2 ? 1 : -1, riding: liftS.riding && fp } : null, drone: now - droneAt < 2000 ? droneSt : null,
+        others: all.filter((p) => p.id !== me || HG).map((p) => { const l = live[p.id]!; const seated = HG ? seatedAt(kitchenState, p.id) : null; return { id: p.id, x: l.x, y: l.y, yaw: l.yaw, carrying: HG && !!heldFood(kitchenState, p.id), ...(seated ? { seatHeight: seated.height } : {}), ghost: HG && p.id === me ? false : p.role === "ghost", shouting: now < l.shoutUntil, visible: l.status === "alive" && (p.id === me ? sleeping : l !== cam), moving: l.moving, pitch: l.pitch, emote: now < l.emoteUntil && !(PAIR_EMOTES.includes(l.emote ?? "") && l.moving) ? l.emote : null, ...(liftS.moving && liftAt(l.x, l.y) ? { liftY: liftS.y } : {}) }; }) });
       if (now - hudT > 200) {
         hudT = now;
-        if (HG) { const actions = !ended && !countdown && sc.kitchenReady() ? kitchenOptions(kitchenState, me, meL) : []; setKitchenActions((current) => JSON.stringify(current) === JSON.stringify(actions) ? current : actions); }
+        if (HG) {
+          setRoomStatus(sc.roomStatus());
+          const actions = !ended && !countdown && sc.kitchenReady() && !sleeping ? kitchenOptions(kitchenState, me, meL) : [];
+          setKitchenActions((current) => JSON.stringify(current) === JSON.stringify(actions) ? current : actions);
+          const bed = !ended && !countdown && sc.kitchenReady() && !seat && !heldFood(kitchenState, me) ? bedOptions(bedroomState, me, meL) : [];
+          setBedActions((current) => JSON.stringify(current) === JSON.stringify(bed) ? current : bed);
+        }
         const di = meL.status === "alive" ? nearestDoor(meL.x, meL.y, 140) : -1;
         setNearDoor((cur) => { const nx = di >= 0 ? { i: di, open: !!doorOpen[di] } : null; return cur?.i === nx?.i && cur?.open === nx?.open ? cur : nx; });
         setHud({ time: Math.ceil(timeLeft), keys: [0, 1, 2, 3, 4].filter((i) => keyMask & (1 << i)).length, battery: meL.battery, near, room: roomAt(meL.x, meL.y), cd: countdown ? Math.ceil((startedAt - Date.now()) / 1000) : 0, statuses: Object.fromEntries(Object.entries(live).map(([id, l]) => [id, l.status])) });
@@ -500,14 +548,16 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
     };
 
     raf = requestAnimationFrame(loop);
-    const debugWindow = window as Window & { __homeGirl?: { state: () => { kitchen: KitchenState; players: Record<string, { x: number; y: number; yaw: number }> }; go: (x: number, y: number, yaw?: number, pitch?: number) => void; action: (a: KitchenAction) => void } };
+    const debugWindow = window as Window & { __homeGirl?: { state: () => { kitchen: KitchenState; bedroom: BedroomState; players: Record<string, { x: number; y: number; yaw: number }> }; go: (x: number, y: number, yaw?: number, pitch?: number) => void; action: (a: KitchenAction) => void; bed: (a: BedAction) => void; door: () => void } };
     if (HG && import.meta.env.DEV) debugWindow.__homeGirl = {
-      state: () => ({ kitchen: structuredClone(kitchenState), players: Object.fromEntries(Object.entries(live).map(([id, l]) => [id, { x: l.x, y: l.y, yaw: l.yaw }])) }),
+      state: () => ({ kitchen: structuredClone(kitchenState), bedroom: structuredClone(bedroomState), players: Object.fromEntries(Object.entries(live).map(([id, l]) => [id, { x: l.x, y: l.y, yaw: l.yaw }])) }),
       go: (x, y, yaw = meL.yaw, angle = 0) => { meL.x = meL.tx = x; meL.y = meL.ty = y; meL.yaw = yaw; pitch = angle; },
       action: (a) => kitchenRef.current(a),
+      bed: (a) => bedRef.current(a), door: () => doorRef.current(),
     };
     return () => {
       clearInterval(kitchenSync); kitchenRef.current = () => {}; setKitchenActions([]); if (HG && import.meta.env.DEV) delete debugWindow.__homeGirl;
+      bedRef.current = () => {}; setBedActions([]);
       cancelAnimationFrame(raf); clearTimeout(toastTimer); sc.dispose();
       window.removeEventListener("resize", onResize); document.removeEventListener("mousemove", onMouse); cv.removeEventListener("click", onClick);
       cv.removeEventListener("pointerdown", onPD); cv.removeEventListener("pointerdown", onTapStart); cv.removeEventListener("pointerup", onTapEnd); window.removeEventListener("pointermove", onPM); window.removeEventListener("pointerup", onPU);
@@ -515,7 +565,7 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
       window.removeEventListener("keydown", kd); window.removeEventListener("keyup", ku);
       void supabase.removeChannel(ch); audio.stopAll();
     };
-  }, [code, me, players.map((p) => p.id + p.role).join(), startedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [code, me, players.map((p) => p.id + p.role).join(), startedAt, roomRetry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const spectating = hud.statuses[me] === "caught";
   const won = outcome === "hunters" ? !amGhost : amGhost;
@@ -550,7 +600,7 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
         <MicButton code={code} me={me} className="pointer-events-auto" />
         <MuteButton className="pointer-events-auto" />
         <ExitMatchButton onExit={onLeave} className="pointer-events-auto" />
-        <SurvivalRadio ctx={() => ({ role: amGhost ? "ghost" : "hunter", map: MAPS.find((m) => m.id === MAP_ID)?.nama ?? "Rumah Tua", keys: hud.keys, floor: MAP_ID === "hotel" && /Lt\.2/.test(hud.room) ? 2 : 1, battery: hud.battery, room: hud.room })} />
+        {!bedActions.some((a) => a.action === "wake") && <SurvivalRadio ctx={() => ({ role: amGhost ? "ghost" : "hunter", map: MAPS.find((m) => m.id === MAP_ID)?.nama ?? "Rumah Tua", keys: hud.keys, floor: MAP_ID === "hotel" && /Lt\.2/.test(hud.room) ? 2 : 1, battery: hud.battery, room: hud.room })} />}
       </div>
       <div className="absolute left-1/2 top-12 -translate-x-1/2 text-xs text-muted-foreground">{amGhost ? "HANTU ASAP" : "PEMBURU"} - {hud.room}</div>
       <div className="pointer-events-none absolute left-1/2 top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/50" />
@@ -560,10 +610,14 @@ export function Game({ code, me, kode = "", players, startedAt, isHost, roomHost
         <button onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); liftRef.current("up"); }} aria-label="Naik" className="flex size-12 items-center justify-center rounded-full bg-chart-4 text-xl font-bold text-background">▲</button>
         <button onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); liftRef.current("down"); }} aria-label="Turun" className="flex size-12 items-center justify-center rounded-full bg-primary text-xl font-bold text-primary-foreground">▼</button>
       </div>}
-      {!onLift && nearDoor && hud.cd === 0 && <button onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); doorRef.current(nearDoor.i); }} className="absolute bottom-40 left-1/2 z-20 -translate-x-1/2 rounded-lg border-2 border-gold bg-card/90 px-5 py-2 font-horror text-lg text-gold">{nearDoor.open ? "TUTUP PINTU" : "BUKA PINTU"}</button>}
+      {!onLift && nearDoor && hud.cd === 0 && !bedActions.some((a) => a.action === "wake") && <Button variant="secondary" onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); doorRef.current(nearDoor.i); }} className="absolute bottom-40 left-1/2 z-20 -translate-x-1/2 rounded-lg border-2 border-gold bg-card/90 px-5 py-2 font-horror text-lg text-gold">{nearDoor.open ? "TUTUP PINTU" : "BUKA PINTU"}</Button>}
       {HG && kitchenActions.length > 0 && !outcome && <div className="absolute bottom-64 right-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-col items-end gap-2">
         {kitchenActions.map((action) => <Button key={action.kind + action.target} variant="secondary" className="min-h-12 border border-border bg-card/95 px-4 text-foreground" onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); kitchenRef.current(action); }}>{action.label}</Button>)}
       </div>}
+      {HG && bedActions.length > 0 && !outcome && <div className="absolute bottom-64 right-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-col items-end gap-2">
+        {bedActions.map((option) => <Button key={option.action} variant="secondary" className="min-h-12 max-w-full whitespace-normal border border-border bg-card/95 text-foreground" onClick={() => bedRef.current(option.action)}>{option.label}</Button>)}
+      </div>}
+      {HG && roomStatus !== "ready" && <RoomLoading error={roomStatus === "error"} onRetry={() => setRoomRetry((r) => r + 1)} onExit={onBackToLobby} />}
       {riding && <div className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded bg-void/70 px-3 py-1 font-horror text-xl text-gold animate-pulse">LIFT BERGERAK...</div>}
       {hud.cd > 0 && <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-void/60 text-center"><div className="w-full bg-primary/80 py-2 font-horror text-2xl tracking-widest text-primary-foreground">PERTANDINGAN DIMULAI · {MAPS.find((m) => m.id === map)?.nama.toUpperCase()}</div><div key={hud.cd} className="mt-4 font-horror text-[9rem] leading-none text-gold drop-shadow-[0_0_30px_hsl(350_80%_40%)] animate-in zoom-in-50 duration-300">{hud.cd}</div><p className="mt-3 px-6 text-foreground">{amGhost ? "KAMU HANTU ASAP. Kagetkan para pemburu!" : HG ? "KAMU PEMBURU. Bertahanlah sampai waktu habis!" : "KAMU PEMBURU. Cari 5 kunci dan kabur!"}</p></div>}
       {toast && <div className="absolute left-1/2 top-20 -translate-x-1/2 rounded-lg border border-gold bg-card/90 px-4 py-2 text-center text-sm font-bold text-gold">{toast}</div>}

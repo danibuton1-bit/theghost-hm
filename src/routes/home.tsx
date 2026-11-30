@@ -39,6 +39,8 @@ import { isOffline } from "@/lib/heartbeat";
 import { useIsAdmin } from "@/lib/admin";
 import { getMedia, onMedia, type MediaItem } from "@/lib/media";
 import { COUNTDOWN_MS, getSquad, secondsLeft, setSquad, SQUAD_EVENT } from "@/lib/squad-store";
+import { preloadHomeGirl } from "@/lib/homegirl-assets";
+import { RoomLoading } from "@/components/RoomLoading";
 
 export const Route = createFileRoute("/home")({
   head: () => ({
@@ -71,6 +73,15 @@ function Lobby() {
   const isAdmin = useIsAdmin(account);
   const [code, setCode] = useState<string | null>(null);
   const [room, setRoomRow] = useState<RoomRow | null>(null);
+  const [roomLoad, setRoomLoad] = useState<"loading" | "ready" | "error">("ready");
+  const [loadRetry, setLoadRetry] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    if (room?.map !== "homegirl") { setRoomLoad("ready"); return; }
+    setRoomLoad("loading");
+    void preloadHomeGirl().then(() => { if (alive) setRoomLoad("ready"); }).catch(() => { if (alive) setRoomLoad("error"); });
+    return () => { alive = false; };
+  }, [room?.map, loadRetry]);
   const [players, setPlayers] = useState<GamePlayer[]>([]);
   const [startedAt, setStartedAt] = useState(0);
   const [err, setErr] = useState("");
@@ -221,7 +232,7 @@ function Lobby() {
   useEffect(() => { if (!playing) { myReady.current = false; void lobbyCh.current?.track({ ready: false }); setReadyIds((r) => { const n = new Set(r); if (account) n.delete(account.id); return n; }); } }, [playing, account]);
 
   async function beginCountdown() {
-    if (!account || !code || !allReady) return;
+    if (!account || !code || !allReady || roomLoad !== "ready") return;
     audio.init();
     setNow(Date.now());
     await supabase.rpc("update_room_countdown", { p_id: account.id, p_kode: account.kode_id, p_code: code, p_until: new Date(Date.now() + COUNTDOWN_MS).toISOString() });
@@ -234,7 +245,7 @@ function Lobby() {
   }
   const starting = useRef(false);
   async function startMatch() {
-    if (!account || !code || starting.current) return;
+    if (!account || !code || starting.current || roomLoad !== "ready") return;
     starting.current = true;
     try {
       if (!players.slice(1).every((p) => readyIds.has(p.id))) { await cancelCountdown(); return; }
@@ -267,6 +278,7 @@ function Lobby() {
     setRoomRow((r) => (r ? { ...r, map, team_mode: v.team, bots: v.bots } : r));
     const { error } = await supabase.rpc("update_room_mode", { p_id: account.id, p_kode: account.kode_id, p_code: code, p_map: map, p_team_mode: v.team, p_bots: v.bots });
     setErr(error ? "Gagal menyimpan mode, coba lagi." : "");
+    if (error) void refresh();
   }
   const teamMode = isTeamMode(room?.team_mode) ? room.team_mode : "squad";
   const withBots = botsActive(teamMode, room?.bots ?? true, players.length);
@@ -377,7 +389,7 @@ function Lobby() {
         {err && <p className="text-[10px] text-destructive">{err}</p>}
         <p className="text-center text-[9px] text-muted-foreground">{ghostWanted === 0 || players.length < 2 ? "Tidak ada hantu pemain: Hantu AI akan berburu." : "Satu hantu dipilih acak."}</p>
         {isHost ? (
-          <Button size="lg" className="h-14 font-horror text-2xl glow-blood" onClick={() => void beginCountdown()} disabled={!code || !allReady || counting}>
+            <Button size="lg" className="h-14 font-horror text-2xl glow-blood" onClick={() => void beginCountdown()} disabled={!code || !allReady || counting || roomLoad !== "ready"}>
             <Play className="size-6" /> MULAI
           </Button>
         ) : (
@@ -387,6 +399,7 @@ function Lobby() {
       </div>
 
       {/* Free Fire-style countdown */}
+      {room?.map === "homegirl" && roomLoad !== "ready" && <RoomLoading error={roomLoad === "error"} onRetry={() => setLoadRetry((r) => r + 1)} />}
       {counting && (
         <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-void/60">
           <div className="text-sm font-bold tracking-widest text-gold">PERTANDINGAN DIMULAI DALAM</div>
